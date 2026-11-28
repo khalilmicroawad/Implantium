@@ -24,6 +24,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.SupabaseSyncState
 import com.example.data.model.Lesson
 import com.example.data.model.RoadmapLevel
 import com.example.ui.components.MedicalSolidCard
@@ -37,6 +38,7 @@ fun RoadmapScreen(
     state: ImplantUiState,
     onOpenLesson: (String) -> Unit,
     onToggleFreeStudy: (Boolean) -> Unit,
+    onRefreshSync: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isAr = state.isArabic
@@ -108,6 +110,38 @@ fun RoadmapScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
                     )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val (syncLabel, syncColor) = when (val sync = state.syncState) {
+                            is SupabaseSyncState.Syncing -> (if (isAr) "جاري المزامنة مع Supabase..." else "Syncing Supabase...") to CyanPrimary
+                            is SupabaseSyncState.Synced -> (if (isAr) "متزامن مع السحابة (${sync.rowsLoaded} سجل)" else "Supabase Synced (${sync.rowsLoaded} rows)") to EmeraldSafe
+                            is SupabaseSyncState.FallbackSeed -> {
+                                val text = when {
+                                    sync.missingKey -> if (isAr) "البيانات المحلية (مفتاح Supabase غير مضاف)" else "Local Seed Fallback (Set API Key)"
+                                    sync.errorMessage != null -> if (isAr) "البيانات المحلية (وضع عدم الاتصال)" else "Local Seed Fallback (Offline)"
+                                    else -> if (isAr) "البيانات المحلية (الجداول فارغة)" else "Local Seed Fallback (Empty Tables)"
+                                }
+                                text to AmberWarn
+                            }
+                            is SupabaseSyncState.Idle -> (if (isAr) "جاهز للمزامنة" else "Sync Ready") to TextSecondary
+                        }
+                        MetricPill(text = syncLabel, accentColor = syncColor)
+                        IconButton(
+                            onClick = onRefreshSync,
+                            modifier = Modifier.size(40.dp).testTag("roadmap_sync_refresh")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Sync,
+                                contentDescription = "Refresh Supabase sync",
+                                tint = CyanPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

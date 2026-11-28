@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.InstrumentFlashcard
 import com.example.data.model.Lesson
 import com.example.data.seed.ClinicalSeedData
 import com.example.ui.components.*
@@ -26,6 +27,7 @@ import com.example.ui.theme.*
 @Composable
 fun LessonViewerScreen(
     lesson: Lesson,
+    allFlashcards: List<InstrumentFlashcard>,
     isArabic: Boolean,
     isCompleted: Boolean,
     onBack: () -> Unit,
@@ -38,9 +40,10 @@ fun LessonViewerScreen(
     val selectedAnswers = remember(lesson.id) { mutableStateMapOf<String, Int>() }
     var quizSubmitted by remember(lesson.id) { mutableStateOf(false) }
 
-    val flashcards = remember(lesson.instrumentCardIds) {
-        val matched = ClinicalSeedData.instrumentFlashcards.filter { it.id in lesson.instrumentCardIds }
-        matched.ifEmpty { ClinicalSeedData.instrumentFlashcards }
+    val flashcards = remember(lesson.instrumentCardIds, allFlashcards) {
+        val source = allFlashcards.ifEmpty { ClinicalSeedData.instrumentFlashcards }
+        val matched = source.filter { it.id in lesson.instrumentCardIds }
+        matched.ifEmpty { source }
     }
 
     Column(

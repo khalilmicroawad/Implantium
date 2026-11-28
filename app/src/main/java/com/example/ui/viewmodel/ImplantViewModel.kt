@@ -3,10 +3,7 @@ package com.example.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.local.AppDatabase
-import com.example.data.local.CaseProgressEntity
-import com.example.data.local.ImplantRepository
-import com.example.data.local.LessonProgressEntity
+import com.example.data.local.*
 import com.example.data.model.*
 import com.example.data.seed.ClinicalSeedData
 import kotlinx.coroutines.flow.*
@@ -33,12 +30,14 @@ data class ImplantUiState(
     val freeStudyMode: Boolean = false,
     val levels: List<RoadmapLevel> = ClinicalSeedData.roadmapLevels,
     val lessons: List<Lesson> = ClinicalSeedData.seedLessons,
+    val flashcards: List<InstrumentFlashcard> = ClinicalSeedData.instrumentFlashcards,
     val lessonProgress: Map<String, LessonProgressEntity> = emptyMap(),
     val activeLessonId: String? = null,
     val showPocketProtocolForLesson: Lesson? = null,
     val showAdminPinDialog: Boolean = false,
     val showAdminBuilder: Boolean = false,
     val isAdminAuthenticated: Boolean = false,
+    val syncState: SupabaseSyncState = SupabaseSyncState.Idle,
     // Atlas
     val atlasFilter: AtlasCategory = AtlasCategory.ALL,
     val enabledAtlasLayers: Set<AtlasLayer> = AtlasLayer.entries.toSet(),
@@ -107,6 +106,52 @@ class ImplantViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+
+        viewModelScope.launch {
+            combine(
+                repository.levels,
+                repository.flashcards,
+                repository.cases,
+                repository.checklistSections,
+                repository.syncState
+            ) { levels, flashcards, cases, checklists, syncState ->
+                RemoteBundle(levels, flashcards, cases, checklists, syncState)
+            }.collect { remote ->
+                _uiState.update { state ->
+                    val validCaseId = if (remote.cases.any { it.id == state.simulatorState.caseId }) {
+                        state.simulatorState.caseId
+                    } else {
+                        remote.cases.firstOrNull()?.id ?: state.simulatorState.caseId
+                    }
+                    val validSectionId = if (remote.checklists.any { it.id == state.selectedChecklistSectionId }) {
+                        state.selectedChecklistSectionId
+                    } else {
+                        remote.checklists.firstOrNull()?.id ?: state.selectedChecklistSectionId
+                    }
+                    state.copy(
+                        levels = remote.levels,
+                        flashcards = remote.flashcards,
+                        cases = remote.cases,
+                        checklistSections = remote.checklists,
+                        syncState = remote.syncState,
+                        selectedChecklistSectionId = validSectionId,
+                        simulatorState = if (validCaseId != state.simulatorState.caseId) {
+                            SimulatorStepState(caseId = validCaseId)
+                        } else {
+                            state.simulatorState
+                        }
+                    )
+                }
+            }
+        }
+
+        refreshSupabaseSync()
+    }
+
+    fun refreshSupabaseSync() {
+        viewModelScope.launch {
+            repository.syncFromSupabase()
+        }
     }
 
     fun selectTab(tab: MainTab) {
@@ -167,7 +212,7 @@ class ImplantViewModel(application: Application) : AndroidViewModel(application)
 
     // Simulator actions
     fun selectCase(caseId: String) {
-        val c = ClinicalSeedData.clinicalCases.firstOrNull { it.id == caseId } ?: return
+        val c = _uiState.value.cases.firstOrNull { it.id == caseId } ?: return
         _uiState.update {
             it.copy(
                 simulatorState = SimulatorStepState(
@@ -323,25 +368,212 @@ class ImplantViewModel(application: Application) : AndroidViewModel(application)
 
     fun saveCustomLesson(lesson: Lesson) {
         viewModelScope.launch {
-            repository.saveCustomLesson(lesson)
+            val res = repository.saveCustomLesson(lesson)
             val isAr = _uiState.value.isArabic
+            val banner = res.fold(
+                onSuccess = { syncedRemote ->
+                    if (syncedRemote) {
+                        if (isAr) "تم نشر '${lesson.localizedTitle(true)}' وحفظه في Supabase بنجاح"
+                        else "Published '${lesson.title}' & synced to Supabase"
+                    } else {
+                        if (isAr) "تم حفظ '${lesson.localizedTitle(true)}' محلياً (أضف SUPABASE_ANON_KEY للمزامنة)"
+                        else "Saved '${lesson.title}' locally (set SUPABASE_ANON_KEY for cloud sync)"
+                    }
+                },
+                onFailure = { err ->
+                    if (isAr) "حُفظ محلياً؛ تعذر الإرسال إلى Supabase: ${err.message}"
+                    else "Saved locally; Supabase insert failed: ${err.message}"
+                }
+            )
             _uiState.update {
                 it.copy(
                     showAdminBuilder = false,
-                    statusBanner = if (isAr) "تم حفظ '${lesson.localizedTitle(true)}' في المستوى ${lesson.levelNumber}"
-                    else "Saved '${lesson.title}' to Level ${lesson.levelNumber}"
+                    statusBanner = banner
                 )
             }
         }
     }
 
+    fun updateCustomLesson(lesson: Lesson) {
+        viewModelScope.launch {
+            val res = repository.updateCustomLesson(lesson)
+            val isAr = _uiState.value.isArabic
+            val banner = res.fold(
+                onSuccess = { syncedRemote ->
+                    if (syncedRemote) {
+                        if (isAr) "تم تحديث '${lesson.localizedTitle(true)}' في Supabase بنجاح"
+                        else "Updated '${lesson.title}' in Supabase"
+                    } else {
+                        if (isAr) "تم تحديث '${lesson.localizedTitle(true)}' محلياً"
+                        else "Updated '${lesson.title}' locally"
+                    }
+                },
+                onFailure = { err ->
+                    if (isAr) "حُفظ التعديل محلياً؛ خطأ Supabase: ${err.message}"
+                    else "Updated locally; Supabase error: ${err.message}"
+                }
+            )
+            _uiState.update {
+                it.copy(
+                    showAdminBuilder = false,
+                    statusBanner = banner
+                )
+            }
+        }
+    }
+
+    fun saveStandaloneHotspot(lessonId: String, hotspot: HotspotPin, onComplete: (String) -> Unit) {
+        val targetLesson = _uiState.value.lessons.firstOrNull { it.id == lessonId } ?: return
+        viewModelScope.launch {
+            val res = repository.saveHotspotToLesson(targetLesson, hotspot)
+            val isAr = _uiState.value.isArabic
+            val msg = res.fold(
+                onSuccess = { syncedRemote ->
+                    if (syncedRemote) {
+                        if (isAr) "تم إدراج المعلم التشريحي في Supabase وربطه بالدرس."
+                        else "Inserted hotspot into Supabase (lesson_hotspots)."
+                    } else {
+                        if (isAr) "تم حفظ المعلم محلياً (أضف SUPABASE_ANON_KEY للمزامنة)."
+                        else "Saved hotspot locally (set SUPABASE_ANON_KEY for cloud sync)."
+                    }
+                },
+                onFailure = { err ->
+                    if (isAr) "حُفظ محلياً؛ خطأ Supabase: ${err.message}"
+                    else "Saved locally; Supabase error: ${err.message}"
+                }
+            )
+            _uiState.update { it.copy(statusBanner = msg) }
+            onComplete(msg)
+        }
+    }
+
+    fun deleteStandaloneHotspot(lessonId: String, hotspotId: String, onComplete: (String) -> Unit) {
+        val targetLesson = _uiState.value.lessons.firstOrNull { it.id == lessonId } ?: return
+        viewModelScope.launch {
+            val res = repository.deleteHotspotFromLesson(targetLesson, hotspotId)
+            val isAr = _uiState.value.isArabic
+            val msg = res.fold(
+                onSuccess = { syncedRemote ->
+                    if (syncedRemote) {
+                        if (isAr) "تم حذف المعلم التشريحي من Supabase."
+                        else "Deleted hotspot from Supabase."
+                    } else {
+                        if (isAr) "تم حذف المعلم محلياً."
+                        else "Deleted hotspot locally."
+                    }
+                },
+                onFailure = { err ->
+                    if (isAr) "حُذف محلياً؛ خطأ Supabase: ${err.message}"
+                    else "Deleted locally; Supabase error: ${err.message}"
+                }
+            )
+            _uiState.update { it.copy(statusBanner = msg) }
+            onComplete(msg)
+        }
+    }
+
+    fun saveClinicalCase(clinicalCase: ClinicalCase) {
+        viewModelScope.launch {
+            val res = repository.saveClinicalCase(clinicalCase)
+            val isAr = _uiState.value.isArabic
+            val banner = res.fold(
+                onSuccess = { syncedRemote ->
+                    if (syncedRemote) {
+                        if (isAr) "تم حفظ الحالة السريرية وإدراجها في Supabase (clinical_cases)."
+                        else "Saved & inserted clinical case into Supabase."
+                    } else {
+                        if (isAr) "تمت إضافة الحالة محلياً (أضف SUPABASE_ANON_KEY للمزامنة)."
+                        else "Added clinical case locally (set SUPABASE_ANON_KEY for cloud sync)."
+                    }
+                },
+                onFailure = { err ->
+                    if (isAr) "أُضيفت محلياً؛ خطأ Supabase: ${err.message}"
+                    else "Added locally; Supabase error: ${err.message}"
+                }
+            )
+            _uiState.update {
+                it.copy(
+                    showAdminBuilder = false,
+                    simulatorState = SimulatorStepState(
+                        caseId = clinicalCase.id,
+                        selectedDiameterMm = clinicalCase.diameterOptionsMm.getOrNull(1) ?: clinicalCase.diameterOptionsMm.first(),
+                        selectedLengthMm = clinicalCase.lengthOptionsMm.getOrNull(1) ?: clinicalCase.lengthOptionsMm.first()
+                    ),
+                    statusBanner = banner
+                )
+            }
+        }
+    }
+
+    fun updateClinicalCase(clinicalCase: ClinicalCase) {
+        viewModelScope.launch {
+            val res = repository.updateClinicalCase(clinicalCase)
+            val isAr = _uiState.value.isArabic
+            val banner = res.fold(
+                onSuccess = { syncedRemote ->
+                    if (syncedRemote) {
+                        if (isAr) "تم تحديث الحالة السريرية في Supabase."
+                        else "Updated clinical case in Supabase."
+                    } else {
+                        if (isAr) "تم تحديث الحالة محلياً."
+                        else "Updated clinical case locally."
+                    }
+                },
+                onFailure = { err ->
+                    if (isAr) "حُدثت محلياً؛ خطأ Supabase: ${err.message}"
+                    else "Updated locally; Supabase error: ${err.message}"
+                }
+            )
+            _uiState.update {
+                it.copy(
+                    showAdminBuilder = false,
+                    statusBanner = banner
+                )
+            }
+        }
+    }
+
+    fun deleteClinicalCase(caseId: String) {
+        viewModelScope.launch {
+            val res = repository.deleteClinicalCase(caseId)
+            val isAr = _uiState.value.isArabic
+            val banner = res.fold(
+                onSuccess = { syncedRemote ->
+                    if (syncedRemote) {
+                        if (isAr) "تم حذف الحالة السريرية من Supabase."
+                        else "Deleted clinical case from Supabase."
+                    } else {
+                        if (isAr) "تم حذف الحالة محلياً."
+                        else "Deleted clinical case locally."
+                    }
+                },
+                onFailure = { err ->
+                    if (isAr) "حُذفت محلياً؛ خطأ Supabase: ${err.message}"
+                    else "Deleted locally; Supabase error: ${err.message}"
+                }
+            )
+            _uiState.update { it.copy(statusBanner = banner) }
+        }
+    }
+
     fun deleteCustomLesson(lessonId: String) {
         viewModelScope.launch {
-            repository.deleteCustomLesson(lessonId)
+            val res = repository.deleteCustomLesson(lessonId)
             val isAr = _uiState.value.isArabic
-            _uiState.update {
-                it.copy(statusBanner = if (isAr) "تم حذف الدرس المخصص" else "Deleted custom lesson")
-            }
+            val banner = res.fold(
+                onSuccess = { syncedRemote ->
+                    if (syncedRemote) {
+                        if (isAr) "تم حذف الدرس من Supabase" else "Deleted lesson from Supabase"
+                    } else {
+                        if (isAr) "تم حذف الدرس المخصص محلياً" else "Deleted custom lesson locally"
+                    }
+                },
+                onFailure = { err ->
+                    if (isAr) "حُذف محلياً؛ خطأ Supabase: ${err.message}"
+                    else "Deleted locally; Supabase error: ${err.message}"
+                }
+            )
+            _uiState.update { it.copy(statusBanner = banner) }
         }
     }
 
@@ -370,4 +602,12 @@ class ImplantViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    private data class RemoteBundle(
+        val levels: List<RoadmapLevel>,
+        val flashcards: List<InstrumentFlashcard>,
+        val cases: List<ClinicalCase>,
+        val checklists: List<ChecklistSection>,
+        val syncState: SupabaseSyncState
+    )
 }

@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -63,6 +65,7 @@ fun ImplantProApp(
                 if (activeLesson != null) {
                     LessonViewerScreen(
                         lesson = activeLesson,
+                        allFlashcards = state.flashcards,
                         isArabic = state.isArabic,
                         isCompleted = state.lessonProgress[activeLesson.id]?.isCompleted == true,
                         onBack = viewModel::closeLesson,
@@ -133,7 +136,8 @@ fun ImplantProApp(
                                     MainTab.ROADMAP -> RoadmapScreen(
                                         state = state,
                                         onOpenLesson = viewModel::openLesson,
-                                        onToggleFreeStudy = viewModel::toggleFreeStudyMode
+                                        onToggleFreeStudy = viewModel::toggleFreeStudyMode,
+                                        onRefreshSync = viewModel::refreshSupabaseSync
                                     )
 
                                     MainTab.ATLAS -> VisualAtlasScreen(
@@ -184,9 +188,18 @@ fun ImplantProApp(
                 if (state.showAdminBuilder) {
                     AdminBuilderModal(
                         isArabic = state.isArabic,
+                        syncState = state.syncState,
                         existingLessons = state.lessons,
+                        existingCases = state.cases,
                         onClose = viewModel::closeAdminBuilder,
+                        onRefreshSync = viewModel::refreshSupabaseSync,
                         onSaveLesson = viewModel::saveCustomLesson,
+                        onUpdateLesson = viewModel::updateCustomLesson,
+                        onSaveHotspot = viewModel::saveStandaloneHotspot,
+                        onDeleteHotspot = viewModel::deleteStandaloneHotspot,
+                        onSaveClinicalCase = viewModel::saveClinicalCase,
+                        onUpdateClinicalCase = viewModel::updateClinicalCase,
+                        onDeleteClinicalCase = viewModel::deleteClinicalCase,
                         onDeleteCustomLesson = viewModel::deleteCustomLesson,
                         onExportJson = viewModel::exportAllLessonsJson,
                         onImportJson = viewModel::importLessonsJson
@@ -340,5 +353,5 @@ private fun tabIcons(tab: MainTab): Pair<ImageVector, ImageVector> = when (tab) 
     MainTab.ROADMAP -> Icons.Rounded.Route to Icons.Outlined.Route
     MainTab.ATLAS -> Icons.Rounded.Layers to Icons.Outlined.Layers
     MainTab.SIMULATOR -> Icons.Rounded.Science to Icons.Outlined.Science
-    MainTab.CHECKLISTS -> Icons.Rounded.FactCheck to Icons.Outlined.FactCheck
+    MainTab.CHECKLISTS -> Icons.AutoMirrored.Rounded.FactCheck to Icons.AutoMirrored.Outlined.FactCheck
 }

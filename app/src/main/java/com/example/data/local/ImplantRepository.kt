@@ -1,14 +1,28 @@
 package com.example.data.local
 
-import com.example.data.model.CustomLessonBundle
-import com.example.data.model.Lesson
+import com.example.data.model.*
+import com.example.data.remote.*
 import com.example.data.seed.ClinicalSeedData
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.*
 
-class ImplantRepository(private val dao: AppDao) {
+sealed class SupabaseSyncState {
+    data object Idle : SupabaseSyncState()
+    data object Syncing : SupabaseSyncState()
+    data class Synced(val rowsLoaded: Int) : SupabaseSyncState()
+    data class FallbackSeed(
+        val missingKey: Boolean = false,
+        val errorMessage: String? = null
+    ) : SupabaseSyncState()
+}
+
+class ImplantRepository(
+    private val dao: AppDao,
+    private val api: SupabaseApiService = SupabaseClient.api
+) {
 
     private val moshi: Moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
@@ -16,6 +30,23 @@ class ImplantRepository(private val dao: AppDao) {
 
     private val lessonAdapter = moshi.adapter(Lesson::class.java)
     private val bundleAdapter = moshi.adapter(CustomLessonBundle::class.java).indent("  ")
+
+    private val _syncState = MutableStateFlow<SupabaseSyncState>(SupabaseSyncState.Idle)
+    val syncState: StateFlow<SupabaseSyncState> = _syncState.asStateFlow()
+
+    private val _remoteLevels = MutableStateFlow(ClinicalSeedData.roadmapLevels)
+    val levels: StateFlow<List<RoadmapLevel>> = _remoteLevels.asStateFlow()
+
+    private val _remoteBaseLessons = MutableStateFlow(ClinicalSeedData.seedLessons)
+
+    private val _remoteFlashcards = MutableStateFlow(ClinicalSeedData.instrumentFlashcards)
+    val flashcards: StateFlow<List<InstrumentFlashcard>> = _remoteFlashcards.asStateFlow()
+
+    private val _remoteCases = MutableStateFlow(ClinicalSeedData.clinicalCases)
+    val cases: StateFlow<List<ClinicalCase>> = _remoteCases.asStateFlow()
+
+    private val _remoteChecklists = MutableStateFlow(ClinicalSeedData.checklistSections)
+    val checklistSections: StateFlow<List<ChecklistSection>> = _remoteChecklists.asStateFlow()
 
     val lessonProgress: Flow<Map<String, LessonProgressEntity>> =
         dao.observeLessonProgress().map { list -> list.associateBy { it.lessonId } }
@@ -29,19 +60,103 @@ class ImplantRepository(private val dao: AppDao) {
         }
 
     val allLessons: Flow<List<Lesson>> =
-        dao.observeCustomLessons().map { customEntities ->
+        combine(
+            _remoteBaseLessons,
+            dao.observeCustomLessons()
+        ) { baseLessons, customEntities ->
             val customLessons = customEntities.mapNotNull { entity ->
                 runCatching { lessonAdapter.fromJson(entity.jsonPayload) }.getOrNull()
             }
             val customById = customLessons.associateBy { it.id }
-            val mergedSeeds = ClinicalSeedData.seedLessons.map { seed ->
-                customById[seed.id] ?: seed
+            val mergedBase = baseLessons.map { base ->
+                customById[base.id] ?: base
             }
             val brandNewCustom = customLessons.filter { custom ->
-                ClinicalSeedData.seedLessons.none { it.id == custom.id }
+                baseLessons.none { it.id == custom.id }
             }
-            mergedSeeds + brandNewCustom
+            mergedBase + brandNewCustom
         }
+
+    suspend fun syncFromSupabase(): Result<Int> {
+        if (!SupabaseClient.isConfigured()) {
+            _syncState.value = SupabaseSyncState.FallbackSeed(
+                missingKey = true,
+                errorMessage = "SUPABASE_ANON_KEY not set in Secrets panel"
+            )
+            return Result.success(0)
+        }
+
+        _syncState.value = SupabaseSyncState.Syncing
+
+        return runCatching {
+            coroutineScope {
+                val levelsDeferred = async { runCatching { api.getLevels() } }
+                val lessonsDeferred = async { runCatching { api.getLessons() } }
+                val hotspotsDeferred = async { runCatching { api.getHotspots() } }
+                val flashcardsDeferred = async { runCatching { api.getFlashcards() } }
+                val quizzesDeferred = async { runCatching { api.getQuizzes() } }
+                val casesDeferred = async { runCatching { api.getClinicalCases() } }
+                val checklistsDeferred = async { runCatching { api.getChecklists() } }
+
+                val levelsRes = levelsDeferred.await()
+                val lessonsRes = lessonsDeferred.await()
+                val hotspotsRes = hotspotsDeferred.await()
+                val flashcardsRes = flashcardsDeferred.await()
+                val quizzesRes = quizzesDeferred.await()
+                val casesRes = casesDeferred.await()
+                val checklistsRes = checklistsDeferred.await()
+
+                val allFailed = listOf(
+                    levelsRes,
+                    lessonsRes,
+                    hotspotsRes,
+                    flashcardsRes,
+                    quizzesRes,
+                    casesRes,
+                    checklistsRes
+                ).all { it.isFailure }
+
+                if (allFailed) {
+                    val firstError = levelsRes.exceptionOrNull()
+                        ?: lessonsRes.exceptionOrNull()
+                        ?: Exception("Unable to reach Supabase")
+                    throw firstError
+                }
+
+                val merged = SupabaseCurriculumMerger.mergeWithSeedFallback(
+                    remoteLevels = levelsRes.getOrDefault(emptyList()),
+                    remoteLessons = lessonsRes.getOrDefault(emptyList()),
+                    remoteHotspots = hotspotsRes.getOrDefault(emptyList()),
+                    remoteFlashcards = flashcardsRes.getOrDefault(emptyList()),
+                    remoteQuizzes = quizzesRes.getOrDefault(emptyList()),
+                    remoteCases = casesRes.getOrDefault(emptyList()),
+                    remoteChecklists = checklistsRes.getOrDefault(emptyList())
+                )
+
+                _remoteLevels.value = merged.levels
+                _remoteBaseLessons.value = merged.lessons
+                _remoteFlashcards.value = merged.flashcards
+                _remoteCases.value = merged.cases
+                _remoteChecklists.value = merged.checklists
+
+                if (merged.remoteRowsLoaded > 0) {
+                    _syncState.value = SupabaseSyncState.Synced(merged.remoteRowsLoaded)
+                } else {
+                    _syncState.value = SupabaseSyncState.FallbackSeed(
+                        missingKey = false,
+                        errorMessage = null
+                    )
+                }
+
+                merged.remoteRowsLoaded
+            }
+        }.onFailure { err ->
+            _syncState.value = SupabaseSyncState.FallbackSeed(
+                missingKey = false,
+                errorMessage = err.message
+            )
+        }
+    }
 
     suspend fun markLessonQuizCompleted(
         lessonId: String,
@@ -84,19 +199,199 @@ class ImplantRepository(private val dao: AppDao) {
         dao.resetChecklistSection(sectionId)
     }
 
-    suspend fun saveCustomLesson(lesson: Lesson) {
-        val json = lessonAdapter.toJson(lesson.copy(isCustom = true))
+    suspend fun saveCustomLesson(lesson: Lesson): Result<Boolean> {
+        val customLesson = lesson.copy(isCustom = true)
+        val json = lessonAdapter.toJson(customLesson)
         dao.upsertCustomLesson(
             CustomLessonEntity(
-                lessonId = lesson.id,
-                levelNumber = lesson.levelNumber,
+                lessonId = customLesson.id,
+                levelNumber = customLesson.levelNumber,
                 jsonPayload = json
             )
         )
+
+        if (!SupabaseClient.isConfigured()) {
+            return Result.success(false)
+        }
+
+        return runCatching {
+            api.insertLesson(customLesson.toSupabaseInsertDto())
+            if (customLesson.hotspots.isNotEmpty()) {
+                api.insertHotspots(customLesson.hotspots.map { it.toSupabaseInsertDto(customLesson.id) })
+            }
+            if (customLesson.quizQuestions.isNotEmpty()) {
+                api.insertQuizzes(customLesson.quizQuestions.map { it.toSupabaseInsertDto(customLesson.id) })
+            }
+            true
+        }
     }
 
-    suspend fun deleteCustomLesson(lessonId: String) {
+    suspend fun updateCustomLesson(lesson: Lesson): Result<Boolean> {
+        val customLesson = lesson.copy(isCustom = true)
+        dao.upsertCustomLesson(
+            CustomLessonEntity(
+                lessonId = customLesson.id,
+                levelNumber = customLesson.levelNumber,
+                jsonPayload = lessonAdapter.toJson(customLesson)
+            )
+        )
+        _remoteBaseLessons.update { list ->
+            list.map { if (it.id == customLesson.id) customLesson else it }
+        }
+
+        if (!SupabaseClient.isConfigured()) {
+            return Result.success(false)
+        }
+
+        return runCatching {
+            val idFilter = SupabaseClient.eqFilter(customLesson.id)
+            val updatedRows = api.updateLesson(idFilter, customLesson.toSupabaseInsertDto())
+            if (updatedRows.isEmpty()) {
+                api.insertLesson(customLesson.toSupabaseInsertDto())
+            }
+            val lessonFilter = SupabaseClient.eqFilter(customLesson.id)
+            api.deleteHotspotsByLesson(lessonFilter)
+            if (customLesson.hotspots.isNotEmpty()) {
+                api.insertHotspots(customLesson.hotspots.map { it.toSupabaseInsertDto(customLesson.id) })
+            }
+            api.deleteQuizzesByLesson(lessonFilter)
+            if (customLesson.quizQuestions.isNotEmpty()) {
+                api.insertQuizzes(customLesson.quizQuestions.map { it.toSupabaseInsertDto(customLesson.id) })
+            }
+            true
+        }
+    }
+
+    suspend fun saveHotspotToLesson(lesson: Lesson, hotspot: HotspotPin): Result<Boolean> {
+        val updatedHotspots = lesson.hotspots + hotspot
+        val updatedLesson = lesson.copy(hotspots = updatedHotspots)
+
+        _remoteBaseLessons.update { list ->
+            list.map { if (it.id == lesson.id) updatedLesson else it }
+        }
+        dao.upsertCustomLesson(
+            CustomLessonEntity(
+                lessonId = updatedLesson.id,
+                levelNumber = updatedLesson.levelNumber,
+                jsonPayload = lessonAdapter.toJson(updatedLesson)
+            )
+        )
+
+        if (!SupabaseClient.isConfigured()) {
+            return Result.success(false)
+        }
+
+        return runCatching {
+            api.insertHotspots(listOf(hotspot.toSupabaseInsertDto(lesson.id)))
+            true
+        }
+    }
+
+    suspend fun deleteHotspotFromLesson(lesson: Lesson, hotspotId: String): Result<Boolean> {
+        val updatedLesson = lesson.copy(
+            hotspots = lesson.hotspots.filterNot { it.id == hotspotId }
+        )
+        _remoteBaseLessons.update { list ->
+            list.map { if (it.id == lesson.id) updatedLesson else it }
+        }
+        dao.upsertCustomLesson(
+            CustomLessonEntity(
+                lessonId = updatedLesson.id,
+                levelNumber = updatedLesson.levelNumber,
+                jsonPayload = lessonAdapter.toJson(updatedLesson)
+            )
+        )
+
+        if (!SupabaseClient.isConfigured()) {
+            return Result.success(false)
+        }
+
+        return runCatching {
+            val response = api.deleteHotspot(SupabaseClient.eqFilter(hotspotId))
+            if (!response.isSuccessful) {
+                error("HTTP ${response.code()}")
+            }
+            true
+        }
+    }
+
+    suspend fun saveClinicalCase(clinicalCase: ClinicalCase): Result<Boolean> {
+        _remoteCases.update { existing ->
+            val filtered = existing.filterNot { it.id == clinicalCase.id }
+            filtered + clinicalCase
+        }
+
+        if (!SupabaseClient.isConfigured()) {
+            return Result.success(false)
+        }
+
+        return runCatching {
+            api.insertClinicalCase(clinicalCase.toSupabaseInsertDto())
+            true
+        }
+    }
+
+    suspend fun updateClinicalCase(clinicalCase: ClinicalCase): Result<Boolean> {
+        _remoteCases.update { existing ->
+            existing.map { if (it.id == clinicalCase.id) clinicalCase else it }
+        }
+
+        if (!SupabaseClient.isConfigured()) {
+            return Result.success(false)
+        }
+
+        return runCatching {
+            val updated = api.updateClinicalCase(
+                SupabaseClient.eqFilter(clinicalCase.id),
+                clinicalCase.toSupabaseInsertDto()
+            )
+            if (updated.isEmpty()) {
+                api.insertClinicalCase(clinicalCase.toSupabaseInsertDto())
+            }
+            true
+        }
+    }
+
+    suspend fun deleteClinicalCase(caseId: String): Result<Boolean> {
+        _remoteCases.update { existing ->
+            val remaining = existing.filterNot { it.id == caseId }
+            remaining.ifEmpty { ClinicalSeedData.clinicalCases }
+        }
+
+        if (!SupabaseClient.isConfigured()) {
+            return Result.success(false)
+        }
+
+        return runCatching {
+            val response = api.deleteClinicalCase(SupabaseClient.eqFilter(caseId))
+            if (!response.isSuccessful) {
+                error("HTTP ${response.code()}")
+            }
+            true
+        }
+    }
+
+    suspend fun deleteCustomLesson(lessonId: String): Result<Boolean> {
         dao.deleteCustomLesson(lessonId)
+        _remoteBaseLessons.update { list ->
+            val remaining = list.filterNot { it.id == lessonId }
+            remaining.ifEmpty { ClinicalSeedData.seedLessons }
+        }
+
+        if (!SupabaseClient.isConfigured()) {
+            return Result.success(false)
+        }
+
+        return runCatching {
+            val filter = SupabaseClient.eqFilter(lessonId)
+            api.deleteHotspotsByLesson(filter)
+            api.deleteQuizzesByLesson(filter)
+            val response = api.deleteLesson(filter)
+            if (!response.isSuccessful) {
+                error("HTTP ${response.code()}")
+            }
+            true
+        }
     }
 
     fun exportLessonsToJson(lessons: List<Lesson>): String {
