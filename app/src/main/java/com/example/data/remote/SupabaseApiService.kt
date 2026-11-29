@@ -13,25 +13,38 @@ interface SupabaseApiService {
 
     // ==================== READ ====================
 
+    @Headers("Prefer: count=exact")
+    @GET("implant_levels?select=id")
+    suspend fun countLevels(): Response<List<SupabaseLevelDto>>
+
     @GET("implant_levels?select=*&order=level_number.asc")
     suspend fun getLevels(): List<SupabaseLevelDto>
 
-    @GET("implant_lessons?select=*")
+    @GET("implant_lessons?select=*&order=order_index.asc")
     suspend fun getLessons(): List<SupabaseLessonDto>
 
     @GET("lesson_hotspots?select=*")
     suspend fun getHotspots(): List<SupabaseHotspotDto>
 
+    @GET("lesson_hotspots?select=*")
+    suspend fun getHotspotsByLesson(@Query("lesson_id") lessonIdFilter: String): List<SupabaseHotspotDto>
+
     @GET("implant_flashcards?select=*")
     suspend fun getFlashcards(): List<SupabaseFlashcardDto>
+
+    @GET("implant_flashcards?select=*")
+    suspend fun getFlashcardsByLesson(@Query("lesson_id") lessonIdFilter: String): List<SupabaseFlashcardDto>
 
     @GET("lesson_quizzes?select=*")
     suspend fun getQuizzes(): List<SupabaseQuizDto>
 
+    @GET("lesson_quizzes?select=*")
+    suspend fun getQuizzesByLesson(@Query("lesson_id") lessonIdFilter: String): List<SupabaseQuizDto>
+
     @GET("clinical_cases?select=*")
     suspend fun getClinicalCases(): List<SupabaseCaseDto>
 
-    @GET("surgical_checklists?select=*")
+    @GET("surgical_checklists?select=*&order=order_index.asc")
     suspend fun getChecklists(): List<SupabaseChecklistDto>
 
     // ==================== CREATE ====================

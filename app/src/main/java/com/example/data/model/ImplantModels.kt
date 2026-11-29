@@ -155,6 +155,7 @@ data class Lesson(
     val quizQuestions: List<QuizQuestion>,
     val pocketProtocol: PocketProtocol,
     val isCustom: Boolean = false,
+    val orderIndex: Int = 0,
     val titleAr: String = "",
     val summaryAr: String = "",
     val clinicalPearlsAr: List<String> = emptyList(),
@@ -200,7 +201,9 @@ data class InstrumentFlashcard(
     val irrigationRuleAr: String,
     val clinicalUsageEn: String,
     val clinicalUsageAr: String,
-    val colorBandHex: Long
+    val colorBandHex: Long,
+    val lessonId: String = "",
+    val atlasType: AtlasCategory = AtlasCategory.INSTRUMENT
 ) {
     fun name(isArabic: Boolean): String = if (isArabic) nameAr else nameEn
     fun category(isArabic: Boolean): String = if (isArabic) categoryAr else categoryEn

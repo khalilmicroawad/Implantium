@@ -46,6 +46,7 @@ import com.example.data.model.*
 import com.example.ui.components.MedicalSolidCard
 import com.example.ui.components.MetricPill
 import com.example.ui.theme.*
+import com.example.ui.viewmodel.AdminConnectionState
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -132,9 +133,11 @@ fun AdminPinDialog(
 fun AdminBuilderModal(
     isArabic: Boolean,
     syncState: SupabaseSyncState,
+    adminConnectionState: AdminConnectionState,
     existingLessons: List<Lesson>,
     existingCases: List<ClinicalCase>,
     onClose: () -> Unit,
+    onTestConnection: () -> Unit,
     onRefreshSync: () -> Unit,
     onSaveLesson: (Lesson) -> Unit,
     onUpdateLesson: (Lesson) -> Unit,
@@ -148,6 +151,7 @@ fun AdminBuilderModal(
     onImportJson: (String, (Result<Int>) -> Unit) -> Unit
 ) {
     BackHandler { onClose() }
+    LaunchedEffect(Unit) { onTestConnection() }
 
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -268,6 +272,63 @@ fun AdminBuilderModal(
                 }
             }
 
+            // Live Supabase Connection Status Badge (SELECT count(*) FROM implant_levels)
+            val (badgeBg, badgeBorder, badgeTextColor, badgeText) = when (adminConnectionState) {
+                is AdminConnectionState.Connected -> listOf(
+                    EmeraldDarkBg,
+                    EmeraldSafe,
+                    EmeraldSafe,
+                    "Connected to Supabase (${adminConnectionState.levelCount} Levels)"
+                )
+                is AdminConnectionState.Error -> listOf(
+                    CrimsonDarkBg,
+                    CrimsonRedFlag,
+                    CrimsonRedFlag,
+                    adminConnectionState.message
+                )
+                AdminConnectionState.Checking, AdminConnectionState.Idle -> listOf(
+                    CyanDarkBg,
+                    CardCyanBorder,
+                    CyanPrimary,
+                    if (isArabic) "جاري فحص الاتصال بـ Supabase..." else "Testing Supabase connection..."
+                )
+            }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .testTag("admin_connection_badge"),
+                shape = RoundedCornerShape(10.dp),
+                color = badgeBg as Color,
+                border = BorderStroke(1.dp, badgeBorder as Color)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = when (adminConnectionState) {
+                            is AdminConnectionState.Connected -> Icons.Rounded.CheckCircle
+                            is AdminConnectionState.Error -> Icons.Rounded.ErrorOutline
+                            else -> Icons.Rounded.Sync
+                        },
+                        contentDescription = null,
+                        tint = badgeTextColor as Color,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = badgeText as String,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = badgeTextColor,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -294,7 +355,10 @@ fun AdminBuilderModal(
                                 color = CyanPrimary
                             )
                             OutlinedButton(
-                                onClick = onRefreshSync,
+                                onClick = {
+                                    onTestConnection()
+                                    onRefreshSync()
+                                },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier.defaultMinSize(minHeight = 36.dp).testTag("cms_sync_now"),
                                 border = BorderStroke(1.dp, CyanPrimary)
@@ -597,7 +661,7 @@ fun AdminBuilderModal(
                                         if (hsLabel.isNotBlank()) {
                                             hotspots.add(
                                                 HotspotPin(
-                                                    id = "hs_${UUID.randomUUID().toString().take(6)}",
+                                                    id = UUID.randomUUID().toString(),
                                                     xPercent = pendingX,
                                                     yPercent = pendingY,
                                                     label = hsLabel.trim(),
@@ -681,7 +745,7 @@ fun AdminBuilderModal(
                                     val quizList = if (quizQuestion.isNotBlank() && opts.size >= 2) {
                                         listOf(
                                             QuizQuestion(
-                                                id = "q_${UUID.randomUUID().toString().take(6)}",
+                                                id = UUID.randomUUID().toString(),
                                                 question = quizQuestion.trim(),
                                                 options = opts,
                                                 correctIndex = correctIdx.coerceIn(0, opts.lastIndex),
@@ -693,8 +757,12 @@ fun AdminBuilderModal(
                                         )
                                     } else emptyList()
 
+                                    val nextOrderIndex = existingLessons
+                                        .filter { it.levelNumber == selectedLevel }
+                                        .maxOfOrNull { it.orderIndex }?.plus(1) ?: 1
+
                                     val newLesson = Lesson(
-                                        id = editingLessonId ?: "custom_${UUID.randomUUID().toString().take(8)}",
+                                        id = editingLessonId ?: UUID.randomUUID().toString(),
                                         levelNumber = selectedLevel,
                                         title = title.trim(),
                                         summary = summary.ifBlank { "Instructor-authored clinical module for Level $selectedLevel." },
@@ -726,6 +794,7 @@ fun AdminBuilderModal(
                                             sequenceSteps = chapters.mapIndexed { idx, c -> "${idx + 1}. ${c.title}" }
                                         ),
                                         isCustom = true,
+                                        orderIndex = existingLessons.firstOrNull { it.id == editingLessonId }?.orderIndex ?: nextOrderIndex,
                                         titleAr = title.trim(),
                                         summaryAr = summary.ifBlank { "وحدة سريرية مضافة للمستوى $selectedLevel." },
                                         clinicalPearlsAr = pearls.ifEmpty { listOf("التزم بقواعد Misch ثلاثية الأبعاد.") },
@@ -758,51 +827,72 @@ fun AdminBuilderModal(
                     }
                 }
 
-                val customOnly = existingLessons.filter { it.isCustom }
-                if (customOnly.isNotEmpty()) {
+                val sortedLessons = existingLessons.sortedWith(compareBy({ it.levelNumber }, { it.orderIndex }))
+                if (sortedLessons.isNotEmpty()) {
                     item {
                         MedicalSolidCard {
                             Text(
-                                text = if (isArabic) "الدروس المخصصة المنشورة (${customOnly.size})" else "Published Custom Lessons (${customOnly.size})",
+                                text = if (isArabic) "الدروس المسجلة (${sortedLessons.size})" else "Curriculum Lessons (${sortedLessons.size})",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = AmberWarn
                             )
                             Spacer(modifier = Modifier.height(6.dp))
-                            customOnly.forEach { cl ->
+                            sortedLessons.forEach { cl ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("L${cl.levelNumber}: ${cl.localizedTitle(isArabic)}", style = MaterialTheme.typography.bodySmall, color = TextPrimary, modifier = Modifier.weight(1f))
-                                    IconButton(onClick = {
-                                        cmsMode = AdminCmsMode.LESSON
-                                        editingLessonId = cl.id
-                                        selectedLevel = cl.levelNumber
-                                        title = cl.title
-                                        summary = cl.summary
-                                        videoUrl = cl.videoUrl
-                                        imageUrl = cl.customImageUrl
-                                        redFlag = cl.redFlagWarning
-                                        pearlsText = cl.clinicalPearls.joinToString("\n")
-                                        chapters.clear()
-                                        chapters.addAll(cl.chapters)
-                                        hotspots.clear()
-                                        hotspots.addAll(cl.hotspots)
-                                        cl.quizQuestions.firstOrNull()?.let { q ->
-                                            quizQuestion = q.question
-                                            optA = q.options.getOrElse(0) { "" }
-                                            optB = q.options.getOrElse(1) { "" }
-                                            optC = q.options.getOrElse(2) { "" }
-                                            optD = q.options.getOrElse(3) { "" }
-                                            correctIdx = q.correctIndex
-                                            quizExplanation = q.explanation
-                                        }
-                                    }) {
-                                        Icon(Icons.Rounded.Edit, contentDescription = "Edit lesson", tint = CyanPrimary)
+                                    Text(
+                                        text = "L${cl.levelNumber}: ${cl.localizedTitle(isArabic)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            cmsMode = AdminCmsMode.LESSON
+                                            editingLessonId = cl.id
+                                            selectedLevel = cl.levelNumber
+                                            title = cl.title
+                                            summary = cl.summary
+                                            videoUrl = cl.videoUrl
+                                            imageUrl = cl.customImageUrl
+                                            redFlag = cl.redFlagWarning
+                                            pearlsText = cl.clinicalPearls.joinToString("\n")
+                                            chapters.clear()
+                                            chapters.addAll(cl.chapters)
+                                            hotspots.clear()
+                                            hotspots.addAll(cl.hotspots)
+                                            cl.quizQuestions.firstOrNull()?.let { q ->
+                                                quizQuestion = q.question
+                                                optA = q.options.getOrElse(0) { "" }
+                                                optB = q.options.getOrElse(1) { "" }
+                                                optC = q.options.getOrElse(2) { "" }
+                                                optD = q.options.getOrElse(3) { "" }
+                                                correctIdx = q.correctIndex
+                                                quizExplanation = q.explanation
+                                            }
+                                        },
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = "Edit lesson", tint = CyanPrimary, modifier = Modifier.size(18.dp))
                                     }
-                                    IconButton(onClick = { onDeleteCustomLesson(cl.id) }) {
-                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = CrimsonRedFlag)
+                                    OutlinedButton(
+                                        onClick = { onDeleteCustomLesson(cl.id) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 36.dp)
+                                            .testTag("cms_delete_lesson_${cl.id}"),
+                                        border = BorderStroke(1.dp, CrimsonRedFlag),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = CrimsonDarkBg,
+                                            contentColor = CrimsonRedFlag
+                                        )
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = CrimsonRedFlag, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(if (isArabic) "حذف" else "Delete", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                             }

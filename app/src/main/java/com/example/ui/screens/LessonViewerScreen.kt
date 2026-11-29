@@ -40,9 +40,9 @@ fun LessonViewerScreen(
     val selectedAnswers = remember(lesson.id) { mutableStateMapOf<String, Int>() }
     var quizSubmitted by remember(lesson.id) { mutableStateOf(false) }
 
-    val flashcards = remember(lesson.instrumentCardIds, allFlashcards) {
+    val flashcards = remember(lesson.id, lesson.instrumentCardIds, allFlashcards) {
         val source = allFlashcards.ifEmpty { ClinicalSeedData.instrumentFlashcards }
-        val matched = source.filter { it.id in lesson.instrumentCardIds }
+        val matched = source.filter { it.lessonId == lesson.id || it.id in lesson.instrumentCardIds }
         matched.ifEmpty { source }
     }
 

@@ -205,7 +205,7 @@ fun StandaloneHotspotForm(
                         return@Button
                     }
                     val pin = HotspotPin(
-                        id = "hs_${UUID.randomUUID().toString().take(8)}",
+                        id = UUID.randomUUID().toString(),
                         xPercent = pendingX,
                         yPercent = pendingY,
                         label = hsLabel.trim(),
@@ -394,7 +394,7 @@ fun ClinicalCaseBuilderForm(
                 val lOptions = listOf((optL - 1.5f).coerceAtLeast(6.0f), optL, (optL + 1.5f)).distinct().sorted()
 
                 val newCase = ClinicalCase(
-                    id = editingCaseId ?: "case_${UUID.randomUUID().toString().take(8)}",
+                    id = editingCaseId ?: UUID.randomUUID().toString(),
                     titleEn = title.trim(),
                     titleAr = title.trim(),
                     toothRegionEn = toothRegion.trim(),

@@ -96,7 +96,8 @@ data class SupabaseLessonDto(
     @Json(name = "red_flag_warning") val redFlagWarning: String? = null,
     @Json(name = "red_flag_warning_ar") val redFlagWarningAr: String? = null,
     @Json(name = "pocket_protocol") val pocketProtocol: PocketProtocol? = null,
-    @Json(name = "is_custom") val isCustom: Boolean? = null
+    @Json(name = "is_custom") val isCustom: Boolean? = null,
+    @Json(name = "order_index") val orderIndex: Int? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -119,7 +120,8 @@ data class SupabaseLessonInsertDto(
     @Json(name = "red_flag_warning") val redFlagWarning: String,
     @Json(name = "red_flag_warning_ar") val redFlagWarningAr: String,
     @Json(name = "pocket_protocol") val pocketProtocol: PocketProtocol,
-    @Json(name = "is_custom") val isCustom: Boolean
+    @Json(name = "is_custom") val isCustom: Boolean,
+    @Json(name = "order_index") val orderIndex: Int = 0
 )
 
 @JsonClass(generateAdapter = true)
@@ -142,7 +144,10 @@ data class SupabaseFlashcardDto(
     @Json(name = "clinical_usage") val clinicalUsage: String? = null,
     @Json(name = "clinical_usage_en") val clinicalUsageEn: String? = null,
     @Json(name = "clinical_usage_ar") val clinicalUsageAr: String? = null,
-    @Json(name = "color_band_hex") val colorBandHex: Long? = null
+    @Json(name = "color_band_hex") val colorBandHex: Long? = null,
+    @Json(name = "lesson_id") val lessonId: String? = null,
+    @Json(name = "type") val type: String? = null,
+    @Json(name = "card_type") val cardType: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -289,6 +294,7 @@ data class SupabaseChecklistDto(
     @Json(name = "detail_en") val detailEn: String? = null,
     @Json(name = "detail_ar") val detailAr: String? = null,
     @Json(name = "metric_badge") val metricBadge: String? = null,
+    @Json(name = "order_index") val orderIndex: Int? = null,
     @Json(name = "sort_order") val sortOrder: Int? = null,
     @Json(name = "items") val items: List<SupabaseChecklistItemNestedDto>? = null
 )
@@ -411,6 +417,7 @@ fun SupabaseLessonDto.toDomain(
         quizQuestions = quizzesByLesson[resolvedId].orEmpty(),
         pocketProtocol = resolvedPocket,
         isCustom = isCustom ?: false,
+        orderIndex = orderIndex ?: indexFallback,
         titleAr = titleAr ?: enTitle,
         summaryAr = summaryAr ?: enSummary,
         clinicalPearlsAr = clinicalPearlsAr ?: emptyList(),
@@ -424,6 +431,16 @@ fun SupabaseFlashcardDto.toDomain(indexFallback: Int): InstrumentFlashcard {
     val enTorque = torqueRuleEn ?: torqueRule ?: "35–45 Ncm"
     val enIrrig = irrigationRuleEn ?: irrigationRule ?: "Continuous chilled 0.9% saline"
     val enUsage = clinicalUsageEn ?: clinicalUsage ?: "Follow sequential osteotomy protocol."
+    val rawType = (type ?: cardType ?: enCategory).lowercase()
+    val resolvedAtlasType = if (
+        rawType.contains("anatomy") ||
+        rawType.contains("landmark") ||
+        rawType.contains("تشريح")
+    ) {
+        AtlasCategory.LANDMARK
+    } else {
+        AtlasCategory.INSTRUMENT
+    }
     return InstrumentFlashcard(
         id = id ?: "inst_remote_$indexFallback",
         nameEn = enName,
@@ -438,7 +455,9 @@ fun SupabaseFlashcardDto.toDomain(indexFallback: Int): InstrumentFlashcard {
         irrigationRuleAr = irrigationRuleAr ?: enIrrig,
         clinicalUsageEn = enUsage,
         clinicalUsageAr = clinicalUsageAr ?: enUsage,
-        colorBandHex = colorBandHex ?: 0xFF38BDF8
+        colorBandHex = colorBandHex ?: if (resolvedAtlasType == AtlasCategory.LANDMARK) 0xFFEF4444 else 0xFF38BDF8,
+        lessonId = lessonId.orEmpty(),
+        atlasType = resolvedAtlasType
     )
 }
 
@@ -522,7 +541,7 @@ fun List<SupabaseChecklistDto>.toChecklistSections(): List<ChecklistSection> {
 
     // Case A: Rows represent sections that carry nested `items`
     if (any { !it.items.isNullOrEmpty() }) {
-        return sortedBy { it.sortOrder ?: 0 }.mapIndexed { idx, row ->
+        return sortedBy { it.orderIndex ?: it.sortOrder ?: 0 }.mapIndexed { idx, row ->
             val secId = row.sectionId ?: row.id ?: "sec_$idx"
             val secTitleEn = row.sectionTitleEn ?: row.titleEn ?: row.title ?: "Surgical Checklist"
             val secSubEn = row.sectionSubtitleEn ?: row.subtitleEn ?: ""
@@ -549,7 +568,7 @@ fun List<SupabaseChecklistDto>.toChecklistSections(): List<ChecklistSection> {
     }
 
     // Case B: Flat rows grouped by section_id
-    val grouped = sortedBy { it.sortOrder ?: 0 }.groupBy { it.sectionId ?: "pre_op" }
+    val grouped = sortedBy { it.orderIndex ?: it.sortOrder ?: 0 }.groupBy { it.sectionId ?: "pre_op" }
     return grouped.entries.mapIndexed { sIdx, (secId, rows) ->
         val first = rows.first()
         val secTitleEn = first.sectionTitleEn ?: secId.replace("_", " ").replaceFirstChar { it.uppercase() }
@@ -597,7 +616,8 @@ fun Lesson.toSupabaseInsertDto(): SupabaseLessonInsertDto = SupabaseLessonInsert
     redFlagWarning = redFlagWarning,
     redFlagWarningAr = redFlagWarningAr.ifBlank { redFlagWarning },
     pocketProtocol = pocketProtocol,
-    isCustom = isCustom
+    isCustom = isCustom,
+    orderIndex = orderIndex
 )
 
 fun HotspotPin.toSupabaseInsertDto(lessonId: String): SupabaseHotspotInsertDto = SupabaseHotspotInsertDto(
@@ -682,10 +702,17 @@ data class SyncedCurriculumData(
     val flashcards: List<InstrumentFlashcard>,
     val cases: List<ClinicalCase>,
     val checklists: List<ChecklistSection>,
-    val remoteRowsLoaded: Int
+    val remoteRowsLoaded: Int,
+    val hasRemoteFlashcards: Boolean = false
 )
 
 object SupabaseCurriculumMerger {
+    fun parseContentRangeCount(contentRange: String?, fallbackSize: Int): Int {
+        if (contentRange.isNullOrBlank()) return fallbackSize
+        val totalPart = contentRange.substringAfter("/", missingDelimiterValue = "").trim()
+        return totalPart.toIntOrNull() ?: fallbackSize
+    }
+
     fun mergeWithSeedFallback(
         remoteLevels: List<SupabaseLevelDto>,
         remoteLessons: List<SupabaseLessonDto>,
@@ -714,7 +741,7 @@ object SupabaseCurriculumMerger {
         val lessons = if (remoteLessons.isNotEmpty()) {
             remoteLessons.mapIndexed { idx, dto ->
                 dto.toDomain(idx, hotspotsByLesson, quizzesByLesson)
-            }
+            }.sortedWith(compareBy({ it.levelNumber }, { it.orderIndex }))
         } else {
             ClinicalSeedData.seedLessons.map { seed ->
                 val extraHotspots = hotspotsByLesson[seed.id].orEmpty()
@@ -732,7 +759,8 @@ object SupabaseCurriculumMerger {
             }
         }
 
-        val flashcards = if (remoteFlashcards.isNotEmpty()) {
+        val hasRemoteFlashcards = remoteFlashcards.isNotEmpty()
+        val flashcards = if (hasRemoteFlashcards) {
             remoteFlashcards.mapIndexed { idx, dto -> dto.toDomain(idx) }
         } else {
             ClinicalSeedData.instrumentFlashcards
@@ -765,7 +793,8 @@ object SupabaseCurriculumMerger {
             flashcards = flashcards,
             cases = cases,
             checklists = checklists,
-            remoteRowsLoaded = totalRows
+            remoteRowsLoaded = totalRows,
+            hasRemoteFlashcards = hasRemoteFlashcards
         )
     }
 }

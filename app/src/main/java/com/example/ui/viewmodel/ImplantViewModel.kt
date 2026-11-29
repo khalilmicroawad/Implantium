@@ -9,6 +9,13 @@ import com.example.data.seed.ClinicalSeedData
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
+sealed class AdminConnectionState {
+    data object Idle : AdminConnectionState()
+    data object Checking : AdminConnectionState()
+    data class Connected(val levelCount: Int) : AdminConnectionState()
+    data class Error(val message: String) : AdminConnectionState()
+}
+
 data class SimulatorStepState(
     val caseId: String = ClinicalSeedData.clinicalCases.first().id,
     val currentStep: Int = 1,
@@ -31,6 +38,7 @@ data class ImplantUiState(
     val levels: List<RoadmapLevel> = ClinicalSeedData.roadmapLevels,
     val lessons: List<Lesson> = ClinicalSeedData.seedLessons,
     val flashcards: List<InstrumentFlashcard> = ClinicalSeedData.instrumentFlashcards,
+    val hasRemoteFlashcards: Boolean = false,
     val lessonProgress: Map<String, LessonProgressEntity> = emptyMap(),
     val activeLessonId: String? = null,
     val showPocketProtocolForLesson: Lesson? = null,
@@ -38,6 +46,7 @@ data class ImplantUiState(
     val showAdminBuilder: Boolean = false,
     val isAdminAuthenticated: Boolean = false,
     val syncState: SupabaseSyncState = SupabaseSyncState.Idle,
+    val adminConnectionState: AdminConnectionState = AdminConnectionState.Idle,
     // Atlas
     val atlasFilter: AtlasCategory = AtlasCategory.ALL,
     val enabledAtlasLayers: Set<AtlasLayer> = AtlasLayer.entries.toSet(),
@@ -145,12 +154,35 @@ class ImplantViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
+        viewModelScope.launch {
+            repository.hasRemoteFlashcards.collect { hasRemote ->
+                _uiState.update { it.copy(hasRemoteFlashcards = hasRemote) }
+            }
+        }
+
         refreshSupabaseSync()
     }
 
     fun refreshSupabaseSync() {
         viewModelScope.launch {
             repository.syncFromSupabase()
+        }
+    }
+
+    fun testAdminSupabaseConnection() {
+        _uiState.update { it.copy(adminConnectionState = AdminConnectionState.Checking) }
+        viewModelScope.launch {
+            val res = repository.testLevelsConnection()
+            _uiState.update { state ->
+                state.copy(
+                    adminConnectionState = res.fold(
+                        onSuccess = { count -> AdminConnectionState.Connected(count) },
+                        onFailure = { err ->
+                            AdminConnectionState.Error(err.message ?: "Unable to connect to Supabase")
+                        }
+                    )
+                )
+            }
         }
     }
 
@@ -168,6 +200,9 @@ class ImplantViewModel(application: Application) : AndroidViewModel(application)
 
     fun openLesson(lessonId: String) {
         _uiState.update { it.copy(activeLessonId = lessonId) }
+        viewModelScope.launch {
+            repository.fetchLessonDetails(lessonId)
+        }
     }
 
     fun closeLesson() {

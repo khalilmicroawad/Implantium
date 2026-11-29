@@ -189,9 +189,11 @@ fun ImplantProApp(
                     AdminBuilderModal(
                         isArabic = state.isArabic,
                         syncState = state.syncState,
+                        adminConnectionState = state.adminConnectionState,
                         existingLessons = state.lessons,
                         existingCases = state.cases,
                         onClose = viewModel::closeAdminBuilder,
+                        onTestConnection = viewModel::testAdminSupabaseConnection,
                         onRefreshSync = viewModel::refreshSupabaseSync,
                         onSaveLesson = viewModel::saveCustomLesson,
                         onUpdateLesson = viewModel::updateCustomLesson,

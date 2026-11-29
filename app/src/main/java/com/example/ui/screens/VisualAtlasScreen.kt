@@ -56,14 +56,32 @@ fun VisualAtlasScreen(
     var diagramSize by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
 
-    val filteredStructures = remember(state.atlasFilter, searchQuery) {
-        ClinicalSeedData.atlasStructures.filter { item ->
-            val matchesCat = state.atlasFilter == AtlasCategory.ALL || item.category == state.atlasFilter
+    val filteredStructures = remember(state.atlasFilter, searchQuery, state.hasRemoteFlashcards) {
+        if (state.hasRemoteFlashcards) {
+            emptyList()
+        } else {
+            ClinicalSeedData.atlasStructures.filter { item ->
+                val matchesCat = state.atlasFilter == AtlasCategory.ALL || item.category == state.atlasFilter
+                val matchesQuery = searchQuery.isBlank() ||
+                    item.nameEn.contains(searchQuery, ignoreCase = true) ||
+                    item.nameAr.contains(searchQuery, ignoreCase = true) ||
+                    item.regionEn.contains(searchQuery, ignoreCase = true) ||
+                    item.regionAr.contains(searchQuery, ignoreCase = true)
+                matchesCat && matchesQuery
+            }
+        }
+    }
+
+    val filteredFlashcards = remember(state.flashcards, state.atlasFilter, searchQuery) {
+        state.flashcards.filter { card ->
+            val matchesCat = state.atlasFilter == AtlasCategory.ALL || card.atlasType == state.atlasFilter
             val matchesQuery = searchQuery.isBlank() ||
-                item.nameEn.contains(searchQuery, ignoreCase = true) ||
-                item.nameAr.contains(searchQuery, ignoreCase = true) ||
-                item.regionEn.contains(searchQuery, ignoreCase = true) ||
-                item.regionAr.contains(searchQuery, ignoreCase = true)
+                card.nameEn.contains(searchQuery, ignoreCase = true) ||
+                card.nameAr.contains(searchQuery, ignoreCase = true) ||
+                card.categoryEn.contains(searchQuery, ignoreCase = true) ||
+                card.categoryAr.contains(searchQuery, ignoreCase = true) ||
+                card.clinicalUsageEn.contains(searchQuery, ignoreCase = true) ||
+                card.clinicalUsageAr.contains(searchQuery, ignoreCase = true)
             matchesCat && matchesQuery
         }
     }
@@ -406,6 +424,51 @@ fun VisualAtlasScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary
                 )
+            }
+        }
+
+        items(filteredFlashcards, key = { "fc_${it.id}" }) { card ->
+            val bandColor = Color(card.colorBandHex)
+            MedicalSolidCard(
+                borderColor = if (card.atlasType == AtlasCategory.LANDMARK) CrimsonRedFlag else CardBorder,
+                modifier = Modifier.testTag("atlas_flashcard_${card.id}")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${card.atlasType.label(isAr)} • ${card.category(isAr)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = bandColor
+                        )
+                        Text(
+                            text = card.name(isAr),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary
+                        )
+                    }
+                    MetricPill(
+                        text = card.diameterLabel,
+                        accentColor = bandColor
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = card.clinicalUsage(isAr),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MetricPill(text = card.rpmRule, accentColor = CyanPrimary)
+                    MetricPill(text = card.torqueRule(isAr), accentColor = EmeraldSafe)
+                }
             }
         }
     }

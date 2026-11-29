@@ -42,6 +42,9 @@ class ImplantRepository(
     private val _remoteFlashcards = MutableStateFlow(ClinicalSeedData.instrumentFlashcards)
     val flashcards: StateFlow<List<InstrumentFlashcard>> = _remoteFlashcards.asStateFlow()
 
+    private val _hasRemoteFlashcards = MutableStateFlow(false)
+    val hasRemoteFlashcards: StateFlow<Boolean> = _hasRemoteFlashcards.asStateFlow()
+
     private val _remoteCases = MutableStateFlow(ClinicalSeedData.clinicalCases)
     val cases: StateFlow<List<ClinicalCase>> = _remoteCases.asStateFlow()
 
@@ -136,6 +139,7 @@ class ImplantRepository(
                 _remoteLevels.value = merged.levels
                 _remoteBaseLessons.value = merged.lessons
                 _remoteFlashcards.value = merged.flashcards
+                _hasRemoteFlashcards.value = merged.hasRemoteFlashcards
                 _remoteCases.value = merged.cases
                 _remoteChecklists.value = merged.checklists
 
@@ -155,6 +159,69 @@ class ImplantRepository(
                 missingKey = false,
                 errorMessage = err.message
             )
+        }
+    }
+
+    suspend fun testLevelsConnection(): Result<Int> {
+        if (!SupabaseClient.isConfigured()) {
+            return Result.failure(IllegalStateException("Missing SUPABASE_ANON_KEY in Secrets panel"))
+        }
+        return runCatching {
+            val response = api.countLevels()
+            if (!response.isSuccessful) {
+                val rawError = runCatching { response.errorBody()?.string()?.trim() }.getOrNull()
+                val msg = if (!rawError.isNullOrBlank()) rawError else "HTTP ${response.code()} ${response.message()}"
+                throw IllegalStateException(msg)
+            }
+            val fallbackSize = response.body()?.size ?: 0
+            SupabaseCurriculumMerger.parseContentRangeCount(
+                contentRange = response.headers()["Content-Range"],
+                fallbackSize = fallbackSize
+            )
+        }
+    }
+
+    suspend fun fetchLessonDetails(lessonId: String) {
+        if (!SupabaseClient.isConfigured() || lessonId.isBlank()) return
+        runCatching {
+            coroutineScope {
+                val filter = SupabaseClient.eqFilter(lessonId)
+                val hotspotsDef = async { runCatching { api.getHotspotsByLesson(filter) } }
+                val flashcardsDef = async { runCatching { api.getFlashcardsByLesson(filter) } }
+                val quizzesDef = async { runCatching { api.getQuizzesByLesson(filter) } }
+
+                val remoteHotspots = hotspotsDef.await().getOrDefault(emptyList())
+                    .mapIndexed { idx, dto -> dto.toDomain(idx) }
+                val remoteFlashcards = flashcardsDef.await().getOrDefault(emptyList())
+                    .mapIndexed { idx, dto ->
+                        val domain = dto.toDomain(idx)
+                        if (domain.lessonId.isBlank()) domain.copy(lessonId = lessonId) else domain
+                    }
+                val remoteQuizzes = quizzesDef.await().getOrDefault(emptyList())
+                    .mapIndexed { idx, dto -> dto.toDomain(idx) }
+
+                if (remoteHotspots.isNotEmpty() || remoteQuizzes.isNotEmpty()) {
+                    _remoteBaseLessons.update { lessons ->
+                        lessons.map { current ->
+                            if (current.id != lessonId) current
+                            else current.copy(
+                                hotspots = if (remoteHotspots.isNotEmpty()) remoteHotspots else current.hotspots,
+                                quizQuestions = if (remoteQuizzes.isNotEmpty()) remoteQuizzes else current.quizQuestions
+                            )
+                        }
+                    }
+                }
+
+                if (remoteFlashcards.isNotEmpty()) {
+                    _remoteFlashcards.update { existing ->
+                        val incomingById = remoteFlashcards.associateBy { it.id }
+                        val updatedExisting = existing.map { incomingById[it.id] ?: it }
+                        val existingIds = existing.map { it.id }.toSet()
+                        updatedExisting + remoteFlashcards.filter { it.id !in existingIds }
+                    }
+                    _hasRemoteFlashcards.value = true
+                }
+            }
         }
     }
 
@@ -215,13 +282,26 @@ class ImplantRepository(
         }
 
         return runCatching {
-            api.insertLesson(customLesson.toSupabaseInsertDto())
+            val insertedRows = api.insertLesson(customLesson.toSupabaseInsertDto())
+            val returnedLessonId = insertedRows.firstOrNull()?.id?.takeIf { it.isNotBlank() } ?: customLesson.id
+            if (returnedLessonId != customLesson.id) {
+                val syncedLesson = customLesson.copy(id = returnedLessonId)
+                dao.deleteCustomLesson(customLesson.id)
+                dao.upsertCustomLesson(
+                    CustomLessonEntity(
+                        lessonId = returnedLessonId,
+                        levelNumber = syncedLesson.levelNumber,
+                        jsonPayload = lessonAdapter.toJson(syncedLesson)
+                    )
+                )
+            }
             if (customLesson.hotspots.isNotEmpty()) {
-                api.insertHotspots(customLesson.hotspots.map { it.toSupabaseInsertDto(customLesson.id) })
+                api.insertHotspots(customLesson.hotspots.map { it.toSupabaseInsertDto(returnedLessonId) })
             }
             if (customLesson.quizQuestions.isNotEmpty()) {
-                api.insertQuizzes(customLesson.quizQuestions.map { it.toSupabaseInsertDto(customLesson.id) })
+                api.insertQuizzes(customLesson.quizQuestions.map { it.toSupabaseInsertDto(returnedLessonId) })
             }
+            syncFromSupabase()
             true
         }
     }
@@ -384,12 +464,14 @@ class ImplantRepository(
 
         return runCatching {
             val filter = SupabaseClient.eqFilter(lessonId)
-            api.deleteHotspotsByLesson(filter)
-            api.deleteQuizzesByLesson(filter)
+            runCatching { api.deleteHotspotsByLesson(filter) }
+            runCatching { api.deleteQuizzesByLesson(filter) }
             val response = api.deleteLesson(filter)
             if (!response.isSuccessful) {
-                error("HTTP ${response.code()}")
+                val rawError = runCatching { response.errorBody()?.string()?.trim() }.getOrNull()
+                error(if (!rawError.isNullOrBlank()) rawError else "HTTP ${response.code()} ${response.message()}")
             }
+            syncFromSupabase()
             true
         }
     }

@@ -124,4 +124,38 @@ class ExampleUnitTest {
     assertEquals("https://mvzyhmxcokuogcvwbfmv.supabase.co/rest/v1/", SupabaseClient.baseUrl())
     assertEquals("eq.lesson_1_anatomy", SupabaseClient.eqFilter("lesson_1_anatomy"))
   }
+
+  @Test
+  fun `lessons and checklists sort by order_index and flashcards map anatomy vs instruments`() {
+    val merged = SupabaseCurriculumMerger.mergeWithSeedFallback(
+      remoteLevels = listOf(SupabaseLevelDto(levelNumber = 1, titleEn = "Anatomy")),
+      remoteLessons = listOf(
+        SupabaseLessonDto(id = "l_2", levelNumber = 1, title = "Second", orderIndex = 2),
+        SupabaseLessonDto(id = "l_1", levelNumber = 1, title = "First", orderIndex = 1)
+      ),
+      remoteHotspots = emptyList(),
+      remoteFlashcards = listOf(
+        SupabaseFlashcardDto(id = "fc_anat", nameEn = "IAN Canal", type = "anatomy", lessonId = "l_1"),
+        SupabaseFlashcardDto(id = "fc_inst", nameEn = "Pilot Drill", type = "instruments", lessonId = "l_2")
+      ),
+      remoteQuizzes = emptyList(),
+      remoteCases = emptyList(),
+      remoteChecklists = listOf(
+        SupabaseChecklistDto(sectionId = "intra_op", sectionTitleEn = "Intra-Op", itemId = "c2", titleEn = "Torque", orderIndex = 2),
+        SupabaseChecklistDto(sectionId = "pre_op", sectionTitleEn = "Pre-Op", itemId = "c1", titleEn = "CBCT", orderIndex = 1)
+      )
+    )
+
+    assertEquals(listOf("l_1", "l_2"), merged.lessons.map { it.id })
+    assertTrue(merged.hasRemoteFlashcards)
+    assertEquals(com.example.data.model.AtlasCategory.LANDMARK, merged.flashcards[0].atlasType)
+    assertEquals("l_1", merged.flashcards[0].lessonId)
+    assertEquals(com.example.data.model.AtlasCategory.INSTRUMENT, merged.flashcards[1].atlasType)
+    assertEquals("l_2", merged.flashcards[1].lessonId)
+    assertEquals(listOf("pre_op", "intra_op"), merged.checklists.map { it.id })
+
+    assertEquals(6, SupabaseCurriculumMerger.parseContentRangeCount("0-5/6", 0))
+    assertEquals(0, SupabaseCurriculumMerger.parseContentRangeCount("*/0", 2))
+    assertEquals(4, SupabaseCurriculumMerger.parseContentRangeCount(null, 4))
+  }
 }

@@ -1,6 +1,6 @@
 {
   "name": "ImplantPro",
-  "description": "Interactive Dental Implantology Learning & Clinical Reference app featuring a 6-level curriculum, layered anatomy atlas, clinical case simulator, surgical checklists, patient mode, and admin content builder.",
+  "description": "Interactive Dental Implantology Learning & Clinical Reference app for dental surgeons featuring a 6-level curriculum, layered anatomy atlas, clinical case simulator, surgical checklists, and Supabase admin content builder.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
